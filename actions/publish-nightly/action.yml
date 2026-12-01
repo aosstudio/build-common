@@ -1,0 +1,22 @@
+name: Publish Nightly
+description: Publish verified assets to the rolling Nightly release.
+
+inputs:
+  assets:
+    description: Newline-separated paths to the assets to publish.
+    required: true
+  notes:
+    description: Release notes supplied by the component.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Update the Nightly release
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GH_REPO: ${{ github.repository }}
+        NIGHTLY_ASSETS: ${{ inputs.assets }}
+        NIGHTLY_NOTES: ${{ inputs.notes }}
+      run: bash "$ACTION_PATH/publish.sh"
