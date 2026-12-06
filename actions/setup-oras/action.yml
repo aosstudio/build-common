@@ -1,0 +1,16 @@
+name: Set up ORAS for GHCR
+description: Install ORAS and authenticate to GitHub Container Registry with the job token.
+
+runs:
+  using: composite
+  steps:
+    - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      with:
+        version: '1.4.0'
+
+    - name: Authenticate to GHCR
+      shell: bash
+      env:
+        GHCR_TOKEN: ${{ github.token }}
+      run: |
+        printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin

@@ -6,6 +6,7 @@ from hashlib import file_digest, sha256
 import logging
 from os import environ
 from pathlib import Path
+from shutil import which
 import subprocess
 from tarfile import TarError
 from tempfile import TemporaryDirectory
@@ -38,8 +39,9 @@ def _bypass_registry(url: str) -> bool:
 
 
 class _DownloadCache:
-    def __init__(self, url: str, expected: str, *, custom_checksum: bool) -> None:
-        repository = environ["GITHUB_REPOSITORY"]
+    def __init__(
+        self, repository: str, url: str, expected: str, *, custom_checksum: bool
+    ) -> None:
         self.package = f"ghcr.io/{repository.lower()}-downloads"
         self.source_url = f"https://github.com/{repository}"
         if custom_checksum:
@@ -108,7 +110,7 @@ def fetch_verified(
     checksum: Callable[[Path], str] = sha256_file,
     transform: Callable[[bytes], bytes] | None = None,
 ) -> None:
-    """Fetch a locked file, using the repository's OCI cache when enabled."""
+    """Fetch a locked file, using the repository's OCI cache when available."""
     if target.is_file() and checksum(target) == expected:
         return
     if not url.startswith("https://"):
@@ -118,12 +120,12 @@ def fetch_verified(
         netloc=parsed_url.netloc.rsplit("@", 1)[-1], query="", fragment=""
     ).geturl()
 
-    mode = environ.get("BUILD_COMMON_DOWNLOAD_CACHE", "")
-    if mode not in {"", "read", "read-write"}:
-        raise ValueError(f"Invalid BUILD_COMMON_DOWNLOAD_CACHE mode: {mode}")
+    repository = environ.get("GITHUB_REPOSITORY")
     cache = (
-        _DownloadCache(url, expected, custom_checksum=checksum is not sha256_file)
-        if mode and not _bypass_registry(url)
+        _DownloadCache(
+            repository, url, expected, custom_checksum=checksum is not sha256_file
+        )
+        if repository and not _bypass_registry(url) and which("oras") is not None
         else None
     )
 
@@ -143,8 +145,7 @@ def fetch_verified(
                 return
             temporary.unlink(missing_ok=True)
 
-        write_cache = cache is not None and mode == "read-write"
-        write_out = ["--write-out", "%{url_effective}"] if write_cache else []
+        write_out = ["--write-out", "%{url_effective}"] if cache is not None else []
         result = subprocess.run(
             [
                 "curl",
@@ -165,7 +166,7 @@ def fetch_verified(
                 url,
             ],
             check=True,
-            stdout=subprocess.PIPE if write_cache else None,
+            stdout=subprocess.PIPE if cache is not None else None,
             text=True,
         )
         if transform is not None:
@@ -173,7 +174,7 @@ def fetch_verified(
         if checksum(temporary) != expected:
             raise ValueError(f"SHA-256 mismatch for {url}")
         cache_key = ""
-        if cache is not None and write_cache and not _bypass_registry(result.stdout):
+        if cache is not None and not _bypass_registry(result.stdout):
             cache.publish(work / "publish", temporary)
             cache_key = f" (cache key {cache.reference})"
         temporary.replace(target)
