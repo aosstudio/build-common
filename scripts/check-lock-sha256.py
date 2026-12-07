@@ -11,7 +11,7 @@ def check(value: object, path: str) -> None:
     if isinstance(value, dict):
         for key, entry in value.items():
             field = f"{path}.{key}"
-            if key in {"sha256", "tree_sha256"}:
+            if key == "sha256" or key.endswith("_sha256"):
                 if not isinstance(entry, str) or not re.fullmatch(
                     r"[0-9a-f]{64}", entry
                 ):
