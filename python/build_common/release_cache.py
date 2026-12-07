@@ -72,6 +72,11 @@ def read_asset(entry: dict[str, Any]) -> Asset | None:
     return Asset(id=entry["id"], name=entry["name"], size=entry["size"], digest=digest)
 
 
+def branch_stem(branch: str, prefix: str = "") -> str:
+    slug = re.sub(r"[^a-z0-9-]", "-", branch.lower())
+    return (f"{prefix}-{slug}" if prefix else slug)[:40]
+
+
 class ReleaseCache:
     def __init__(
         self, repo: str, branch: str, *, project: str, stem: str | None = None
@@ -82,7 +87,7 @@ class ReleaseCache:
         self.repo = f"repos/{repo}"
         self.branch = branch
         if stem is None:
-            stem = re.sub(r"[^a-z0-9-]", "-", branch.lower())[:40]
+            stem = branch_stem(branch)
         if not re.fullmatch(r"[a-z0-9-]{1,40}", stem):
             raise ValueError(f"Invalid branch cache stem: {stem}")
         ref_digest = sha256(f"refs/heads/{branch}".encode()).hexdigest()[:24]
@@ -328,9 +333,13 @@ def main() -> None:
     )
     parser.add_argument("--branch", required=True)
     parser.add_argument("--project", required=True)
+    parser.add_argument("--stem-prefix", default="")
     args = parser.parse_args()
     cache = ReleaseCache(
-        os.environ["GITHUB_REPOSITORY"], args.branch, project=args.project
+        os.environ["GITHUB_REPOSITORY"],
+        args.branch,
+        project=args.project,
+        stem=branch_stem(args.branch, args.stem_prefix),
     )
     cache.cleanup()
 

@@ -1,0 +1,46 @@
+name: Clean branch build cache
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        type: string
+        required: true
+      stem-prefix:
+        type: string
+        default: ''
+      concurrency-group:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch'
+    runs-on: ubuntu-26.04
+    concurrency:
+      group: ${{ inputs.concurrency-group }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Remove draft Release for deleted branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELETED_BRANCH: ${{ github.event.ref }}
+          CACHE_PROJECT: ${{ inputs.project }}
+          CACHE_STEM_PREFIX: ${{ inputs.stem-prefix }}
+          PYTHONPATH: python
+        run: |
+          python -B -m build_common.release_cache --branch "$DELETED_BRANCH" \
+            --project "$CACHE_PROJECT" --stem-prefix "$CACHE_STEM_PREFIX"
