@@ -109,8 +109,14 @@ def fetch_verified(
     *,
     checksum: Callable[[Path], str] = sha256_file,
     transform: Callable[[bytes], bytes] | None = None,
+    before_download: Callable[[], None] | None = None,
 ) -> None:
-    """Fetch a locked file, using the repository's OCI cache when available."""
+    """Fetch a locked file, using the repository's OCI cache when available.
+
+    ``before_download`` runs immediately before starting the upstream download.
+    Callers can use it to rate-limit origin requests. Cache hits return before
+    the callback runs.
+    """
     if target.is_file() and checksum(target) == expected:
         return
     if not url.startswith("https://"):
@@ -146,6 +152,8 @@ def fetch_verified(
             temporary.unlink(missing_ok=True)
 
         write_out = ["--write-out", "%{url_effective}"] if cache is not None else []
+        if before_download is not None:
+            before_download()
         result = subprocess.run(
             [
                 "curl",
