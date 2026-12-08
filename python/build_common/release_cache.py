@@ -245,8 +245,16 @@ class ReleaseCache:
         return entry
 
     def store(self, release_id: int, name: str, path: Path) -> Receipt:
-        if not self.branch_exists() or self.find() != release_id:
-            raise ValueError(f"Branch {self.branch} or its draft no longer exists")
+        if not self.branch_exists():
+            raise ValueError(f"Branch {self.branch} no longer exists")
+        # A newly created draft may not yet appear in the release listing.
+        release = api(f"{self.repo}/releases/{release_id}", missing_is_ok=True)
+        if release is None or not (
+            release["draft"]
+            and release["tag_name"] == self.tag
+            and release["body"] == self.marker
+        ):
+            raise ValueError(f"Expected draft {self.tag} at release {release_id}")
         entries = self.asset_entries(release_id)
         assets = {
             asset["name"]: asset
