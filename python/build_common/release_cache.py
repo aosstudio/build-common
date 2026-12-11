@@ -188,21 +188,36 @@ class ReleaseCache:
             staged.replace(destination)
 
     def lookup(
-        self, release_id: int, name: str, assets: dict[str, Asset] | None = None
+        self,
+        release_id: int | None,
+        name: str,
+        assets: dict[str, Asset] | None = None,
+        *,
+        fallback: dict[str, Asset] | None = None,
     ) -> Receipt | None:
+        """Read a branch asset first, then a caller-approved snapshot of another draft.
+
+        The caller decides which assets are compatible and can omit fallback for a
+        stage that needs to build. Each multipart index is resolved within its own
+        draft. Writes still use the caller's release ID and branch checks.
+        """
         if assets is None:
-            assets = self.assets(release_id)
-        if asset := assets.get(name):
-            return Receipt(id=asset["id"], digest=asset["digest"], parts=[asset])
-        if not (index := assets.get(f"{name}.json")):
-            return None
-        with tempfile.TemporaryDirectory() as temporary:
-            manifest = Path(temporary) / "manifest.json"
-            self.download(index, manifest)
-            parts: list[Asset] = json.loads(manifest.read_text(encoding="utf-8"))
-        if not parts or any(assets.get(part["name"]) != part for part in parts):
-            return None
-        return Receipt(id=index["id"], digest=index["digest"], parts=parts)
+            assets = self.assets(release_id) if release_id is not None else {}
+        for draft in (assets, fallback):
+            if draft is None:
+                continue
+            if asset := draft.get(name):
+                return Receipt(id=asset["id"], digest=asset["digest"], parts=[asset])
+            if index := draft.get(f"{name}.json"):
+                with tempfile.TemporaryDirectory() as temporary:
+                    manifest = Path(temporary) / "manifest.json"
+                    self.download(index, manifest)
+                    parts: list[Asset] = json.loads(
+                        manifest.read_text(encoding="utf-8")
+                    )
+                if parts and all(draft.get(part["name"]) == part for part in parts):
+                    return Receipt(id=index["id"], digest=index["digest"], parts=parts)
+        return None
 
     def upload(
         self, release_id: int, name: str, path: Path, *, digest: str | None = None
