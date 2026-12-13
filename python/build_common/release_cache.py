@@ -9,7 +9,9 @@ from pathlib import Path
 import re
 from shutil import copyfileobj
 import subprocess
+import sys
 import tempfile
+from time import sleep
 from typing import Any, BinaryIO, TypedDict
 from urllib.parse import quote, urlencode
 
@@ -168,18 +170,26 @@ class ReleaseCache:
     def download(self, asset: Asset, destination: Path) -> None:
         with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
             staged = Path(temporary) / destination.name
-            with staged.open("wb") as stream:
-                subprocess.run(
-                    [
-                        "gh",
-                        "api",
-                        "-H",
-                        "Accept: application/octet-stream",
-                        f"{self.repo}/releases/assets/{asset['id']}",
-                    ],
-                    stdout=stream,
-                    check=True,
-                )
+            command = [
+                "gh",
+                "api",
+                "-H",
+                "Accept: application/octet-stream",
+                f"{self.repo}/releases/assets/{asset['id']}",
+            ]
+            for attempt in range(3):
+                with staged.open("wb") as stream:
+                    result = subprocess.run(command, stdout=stream, check=False)
+                if result.returncode == 0:
+                    break
+                if attempt < 2:
+                    print(
+                        f"Download failed for {asset['name']}, retrying ({attempt + 2}/3)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    sleep(2 ** (attempt + 1))
+            result.check_returncode()
             if (
                 staged.stat().st_size != asset["size"]
                 or checksum(staged) != asset["digest"]
