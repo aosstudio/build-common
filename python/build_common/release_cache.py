@@ -2,51 +2,28 @@
 """Store and restore verified stage assets in a branch's draft Release."""
 
 import argparse
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 from shutil import copyfileobj
 import subprocess
-import sys
 import tempfile
-from time import sleep
-from typing import Any, BinaryIO, TypedDict
-from urllib.parse import quote, urlencode
+from typing import BinaryIO, TypedDict
+from urllib.parse import quote
+
+from .releases import Asset as Asset, ReleaseAssets, api, read_asset
 
 
 ASSET_BYTES = 1024**3
 COPY_BYTES = 1024**2
 
 
-class Asset(TypedDict):
-    id: int
-    name: str
-    size: int
-    digest: str
-
-
 class Receipt(TypedDict):
     id: int
     digest: str
     parts: list[Asset]
-
-
-def api(endpoint: str, *options: str, missing_is_ok: bool = False) -> Any:
-    result = subprocess.run(
-        ["gh", "api", *options, endpoint], capture_output=True, text=True
-    )
-    if result.returncode:
-        if missing_is_ok and result.stderr.rstrip().endswith("(HTTP 404)"):
-            return None
-        raise RuntimeError(result.stderr.rstrip())
-    return json.loads(result.stdout) if result.stdout else None
-
-
-def checksum(path: Path) -> str:
-    with path.open("rb") as stream:
-        return "sha256:" + file_digest(stream, "sha256").hexdigest()
 
 
 def write_part(source: BinaryIO, path: Path, size: int) -> str:
@@ -62,31 +39,17 @@ def write_part(source: BinaryIO, path: Path, size: int) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def read_asset(entry: dict[str, Any]) -> Asset | None:
-    digest = entry.get("digest")
-    if (
-        entry["state"] != "uploaded"
-        or not isinstance(digest, str)
-        or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
-        or entry["size"] <= 0
-    ):
-        return None
-    return Asset(id=entry["id"], name=entry["name"], size=entry["size"], digest=digest)
-
-
 def branch_stem(branch: str, prefix: str = "") -> str:
     slug = re.sub(r"[^a-z0-9-]", "-", branch.lower())
     return (f"{prefix}-{slug}" if prefix else slug)[:40]
 
 
-class ReleaseCache:
+class ReleaseCache(ReleaseAssets):
     def __init__(
         self, repo: str, branch: str, *, project: str, stem: str | None = None
     ) -> None:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-            raise ValueError("Expected owner/repository")
+        super().__init__(repo)
         subprocess.run(["git", "check-ref-format", f"refs/heads/{branch}"], check=True)
-        self.repo = f"repos/{repo}"
         self.branch = branch
         if stem is None:
             stem = branch_stem(branch)
@@ -102,20 +65,12 @@ class ReleaseCache:
         return result is not None and result["ref"] == f"refs/heads/{self.branch}"
 
     def find(self) -> int | None:
-        pages = api(f"{self.repo}/releases?per_page=100", "--paginate", "--slurp")
-        matching = [
-            release
-            for page in pages
-            for release in page
-            if release["tag_name"] == self.tag
-        ]
-        if not matching:
+        release = self.release_by_tag(self.tag)
+        if release is None:
             return None
-        if len(matching) != 1 or not (
-            matching[0]["draft"] and matching[0]["body"] == self.marker
-        ):
+        if not release["draft"] or release["body"] != self.marker:
             raise ValueError(f"Unexpected release for {self.tag}")
-        return int(matching[0]["id"])
+        return int(release["id"])
 
     def ensure(self) -> int:
         if not self.branch_exists():
@@ -123,21 +78,7 @@ class ReleaseCache:
         release_id = self.find()
         if release_id is not None:
             return release_id
-        result = api(
-            f"{self.repo}/releases",
-            "--method",
-            "POST",
-            "-f",
-            f"tag_name={self.tag}",
-            "-f",
-            f"name={self.tag}",
-            "-f",
-            f"target_commitish={self.branch}",
-            "-f",
-            f"body={self.marker}",
-            "-F",
-            "draft=true",
-        )
+        result = self.create_draft(self.tag, self.branch, self.marker)
         return int(result["id"])
 
     def cleanup(self) -> None:
@@ -152,50 +93,12 @@ class ReleaseCache:
                 missing_is_ok=True,
             )
 
-    def asset_entries(self, release_id: int) -> list[dict[str, Any]]:
-        pages = api(
-            f"{self.repo}/releases/{release_id}/assets?per_page=100",
-            "--paginate",
-            "--slurp",
-        )
-        return [entry for page in pages for entry in page]
-
     def assets(self, release_id: int) -> dict[str, Asset]:
         return {
             asset["name"]: asset
             for entry in self.asset_entries(release_id)
             if (asset := read_asset(entry)) is not None
         }
-
-    def download(self, asset: Asset, destination: Path) -> None:
-        with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-            staged = Path(temporary) / destination.name
-            command = [
-                "gh",
-                "api",
-                "-H",
-                "Accept: application/octet-stream",
-                f"{self.repo}/releases/assets/{asset['id']}",
-            ]
-            for attempt in range(3):
-                with staged.open("wb") as stream:
-                    result = subprocess.run(command, stdout=stream, check=False)
-                if result.returncode == 0:
-                    break
-                if attempt < 2:
-                    print(
-                        f"Download failed for {asset['name']}, retrying ({attempt + 2}/3)",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    sleep(2 ** (attempt + 1))
-            result.check_returncode()
-            if (
-                staged.stat().st_size != asset["size"]
-                or checksum(staged) != asset["digest"]
-            ):
-                raise ValueError(f"Digest mismatch for {asset['name']}")
-            staged.replace(destination)
 
     def lookup(
         self,
@@ -229,46 +132,6 @@ class ReleaseCache:
                     return Receipt(id=index["id"], digest=index["digest"], parts=parts)
         return None
 
-    def upload(
-        self, release_id: int, name: str, path: Path, *, digest: str | None = None
-    ) -> Asset:
-        # GitHub's uploads host accepts the file stream and returns the stored digest.
-        url = f"https://uploads.github.com/{self.repo}/releases/{release_id}/assets?"
-        headers = f"Authorization: Bearer {os.environ['GH_TOKEN']}\nContent-Type: application/octet-stream\n"
-        run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-        label = f"{os.environ['GITHUB_SHA']} {run}"
-        result = subprocess.run(
-            [
-                "curl",
-                "--disable",
-                "--fail-with-body",
-                "--silent",
-                "--show-error",
-                "--proto",
-                "=https",
-                "--header",
-                "@-",
-                "--data-binary",
-                f"@{path}",
-                url + urlencode({"name": name, "label": label}),
-            ],
-            input=headers,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode:
-            details = result.stderr.strip() or result.stdout.strip()
-            raise RuntimeError(f"Could not upload {name}: {details}")
-        entry = read_asset(json.loads(result.stdout))
-        if (
-            entry is None
-            or entry["name"] != name
-            or entry["size"] != path.stat().st_size
-            or entry["digest"] != (digest if digest is not None else checksum(path))
-        ):
-            raise ValueError(f"Upload could not be verified for {name}")
-        return entry
-
     def store(self, release_id: int, name: str, path: Path) -> Receipt:
         if not self.branch_exists():
             raise ValueError(f"Branch {self.branch} no longer exists")
@@ -298,11 +161,13 @@ class ReleaseCache:
                     "DELETE",
                     missing_is_ok=True,
                 )
+        run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+        label = f"{os.environ['GITHUB_SHA']} {run}"
         size = path.stat().st_size
         if size == 0:
             raise ValueError(f"Empty cache archive: {path}")
         if size <= ASSET_BYTES:
-            asset = self.upload(release_id, name, path)
+            asset = self.upload(release_id, name, path, label=label)
             return Receipt(id=asset["id"], digest=asset["digest"], parts=[asset])
 
         by_name = {entry["name"]: entry for entry in entries}
@@ -331,7 +196,9 @@ class ReleaseCache:
                             "DELETE",
                             missing_is_ok=True,
                         )
-                    cached = self.upload(release_id, part_name, part, digest=digest)
+                    cached = self.upload(
+                        release_id, part_name, part, label=label, digest=digest
+                    )
                 parts.append(cached)
                 remaining -= length
             if source.read(1):
@@ -340,7 +207,7 @@ class ReleaseCache:
             manifest = scratch / "manifest.json"
             # Publish the existing ordered index format only after every part is verified.
             manifest.write_text(json.dumps(parts), encoding="utf-8")
-            asset = self.upload(release_id, f"{name}.json", manifest)
+            asset = self.upload(release_id, f"{name}.json", manifest, label=label)
         return Receipt(id=asset["id"], digest=asset["digest"], parts=parts)
 
     def fetch(self, receipt: Receipt, destination: Path) -> None:
