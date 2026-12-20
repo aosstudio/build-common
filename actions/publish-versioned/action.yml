@@ -1,0 +1,33 @@
+name: Publish versioned release
+description: Promote selected Nightly assets to an append-only AOSStudio version tag.
+
+inputs:
+  version:
+    description: Upstream version without the leading v.
+    required: true
+  build_revision:
+    description: Positive AOSStudio build revision.
+    required: true
+  assets:
+    description: Exact filenames from the latest tag, one per line.
+    required: true
+  notes:
+    description: Stable release notes identifying the upstream sources for this version.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.14'
+
+    - name: Verify and promote Nightly assets
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../../python
+        VERSION: ${{ inputs.version }}
+        BUILD_REVISION: ${{ inputs.build_revision }}
+        ASSETS: ${{ inputs.assets }}
+        NOTES: ${{ inputs.notes }}
+      run: python -P -m build_common.publish_versioned
