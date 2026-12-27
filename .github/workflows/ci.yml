@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check shell scripts
+        run: shellcheck scripts/*.sh actions/*/*.sh
+
+      - uses: ./actions/setup-python-lint
+
+      - name: Check Python sources and tests
+        run: |
+          python -m ruff format --check python scripts tests
+          python -m ruff check python scripts tests
+          python -m mypy --strict python scripts tests
+
+      - name: Install patchelf for the relocation test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf
+
+      - name: Run unit tests
+        env:
+          PYTHONPATH: python
+        run: python -m unittest discover -s tests -v
