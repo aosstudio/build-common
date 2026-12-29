@@ -32,6 +32,8 @@ Use `actions/publish-versioned` from a pinned checkout in a trusted GitHub Actio
 
 The action copies only the selected files from the `latest` tag. It checks each file’s size and SHA-256 before and after upload. The first batch creates `v<version>-<build_revision>`, starting at revision `1`. Supply stable release notes when source links are required. To resume an interrupted initial upload, rerun the same commit with the complete original batch.
 
+For filenames that omit the version, set `verify_asset` to a trusted executable in the checkout. It receives the downloaded file path as its only argument and must leave the file unchanged. A nonzero exit stops publication before any draft creation or upload. Allow temporary space for all missing files. The action uploads the same verified downloads and skips files already present with matching size and digest.
+
 Once published, a tag can receive missing files from later commits with the same source notes. Matching files are skipped. A changed file requires a new build revision.
 
 Licensed under the [Apache License 2.0](LICENSE).

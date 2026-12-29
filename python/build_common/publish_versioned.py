@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from tempfile import TemporaryDirectory
+from typing import Any
 from urllib.parse import quote
 
 from .releases import Asset, ReleaseAssets, api, read_asset
@@ -37,7 +39,9 @@ def nightly_assets(releases: ReleaseAssets, names: list[str]) -> dict[str, Asset
     return {name: selected[name] for name in names}
 
 
-def publish(version: str, revision: str, notes: str, names: list[str]) -> None:
+def publish(
+    version: str, revision: str, notes: str, names: list[str], verify_asset: str = ""
+) -> None:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version) or ".." in version:
         raise ValueError("Invalid upstream version")
     if not re.fullmatch(r"[1-9][0-9]*", revision):
@@ -65,20 +69,23 @@ def publish(version: str, revision: str, notes: str, names: list[str]) -> None:
         expected_notes = (
             f"{notes}\n\n<!-- aosstudio:{sha256(plan).hexdigest()} -->".strip()
         )
-    if release is None:
-        release = releases.create_draft(tag, sha, expected_notes)
-    if (
-        release["prerelease"]
-        or release["draft"] != draft
-        or release["tag_name"] != tag
-        or release["target_commitish"] != target
-        or (release["body"] or "").replace("\r\n", "\n").strip() != expected_notes
-    ):
-        raise ValueError(f"Unexpected release or source notes for {tag}")
 
-    release_id = release["id"]
+    def check_release(entry: dict[str, Any]) -> None:
+        if (
+            entry["prerelease"]
+            or entry["draft"] != draft
+            or entry["tag_name"] != tag
+            or entry["target_commitish"] != target
+            or (entry["body"] or "").replace("\r\n", "\n").strip() != expected_notes
+        ):
+            raise ValueError(f"Unexpected release or source notes for {tag}")
+
+    entries = []
+    if release is not None:
+        check_release(release)
+        entries = releases.asset_entries(release["id"])
     missing = files.copy()
-    for entry in releases.asset_entries(release_id):
+    for entry in entries:
         name = entry["name"]
         if not draft and name not in files:
             continue
@@ -95,11 +102,27 @@ def publish(version: str, revision: str, notes: str, names: list[str]) -> None:
         del missing[name]
 
     # Use the selected asset IDs even if Nightly changes during this run.
-    for name, source in missing.items():
-        with TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
+    with TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
+        if verify_asset and missing:
+            # Check the entire batch before creating a draft tied to its digests.
+            verifier = Path(verify_asset).resolve(strict=True)
+            env = os.environ.copy()
+            env.pop("GH_TOKEN", None)
+            env.pop("GITHUB_TOKEN", None)
+            for name, source in missing.items():
+                path = Path(directory) / name
+                releases.download(source, path)
+                subprocess.run([verifier, path], check=True, env=env)
+        if release is None:
+            release = releases.create_draft(tag, sha, expected_notes)
+            check_release(release)
+        release_id = release["id"]
+        for name, source in missing.items():
             path = Path(directory) / name
-            releases.download(source, path)
+            if not verify_asset:
+                releases.download(source, path)
             releases.upload(release_id, name, path, digest=source["digest"])
+            path.unlink()
     if draft:
         published = api(
             f"{releases.repo}/releases/{release_id}",
@@ -123,4 +146,5 @@ if __name__ == "__main__":
         os.environ["BUILD_REVISION"],
         os.environ["NOTES"],
         os.environ["ASSETS"].splitlines(),
+        os.environ.get("VERIFY_ASSET", ""),
     )

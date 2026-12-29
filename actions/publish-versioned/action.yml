@@ -14,6 +14,9 @@ inputs:
   notes:
     description: Stable release notes identifying the upstream sources for this version.
     default: ''
+  verify_asset:
+    description: Trusted executable that checks one downloaded asset given its path.
+    default: ''
 
 runs:
   using: composite
@@ -30,4 +33,5 @@ runs:
         BUILD_REVISION: ${{ inputs.build_revision }}
         ASSETS: ${{ inputs.assets }}
         NOTES: ${{ inputs.notes }}
+        VERIFY_ASSET: ${{ inputs.verify_asset }}
       run: python -P -m build_common.publish_versioned

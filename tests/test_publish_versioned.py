@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 from typing import Any
 import unittest
 from unittest.mock import patch
@@ -24,7 +25,8 @@ class PublicationTest(unittest.TestCase):
                 GITHUB_SHA="a" * 40,
             )
         )
-        self.enterContext(patch("subprocess.run", side_effect=self.request))
+        client = self.enterContext(patch("build_common.releases.subprocess"))
+        client.run.side_effect = self.request
         self.release: dict[str, Any] = {}
         self.assets: list[dict[str, Any]] = []
         self.nightly: list[dict[str, Any]] = []
@@ -118,6 +120,23 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(self.downloads, [101, 101])
         self.assertEqual([a["name"] for a in self.assets], [selected])
         self.assertEqual(self.assets[0]["digest"], self.nightly[1]["digest"])
+
+    def test_wrong_package_version_blocks_the_whole_batch_before_writes(self) -> None:
+        first = self.file("linux.zip", b"1.0")
+        second = self.file("macos.zip", b"0.9")
+        directory = self.enterContext(TemporaryDirectory())
+        verifier = Path(directory) / "check version"
+        verifier.write_text('#!/bin/sh\ntest -z "$GH_TOKEN" && grep -Fxq 1.0 "$1"\n')
+        verifier.chmod(0o755)
+        with self.assertRaises(subprocess.CalledProcessError):
+            publish("1.0", "1", "", [first, second], str(verifier))
+        self.assertEqual(self.writes, [])
+        self.nightly.pop()
+        self.file(second, b"1.0")
+        self.downloads.clear()
+        publish("1.0", "1", "", [first, second], str(verifier))
+        self.assertEqual(self.downloads, [100, 101])
+        self.assertEqual(self.writes, ["POST", first, second, "PATCH"])
 
     def test_incomplete_or_ambiguous_batch_cannot_create_release(self) -> None:
         name = self.file("sdk.zip")
